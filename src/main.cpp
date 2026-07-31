@@ -45,8 +45,10 @@
     platform = atmelavr
     board = controllino_maxi
     framework = arduino
-    lib_deps = PubSubClient, ArduinoJson, SPI, arduino-libraries/Ethernet, Controllino, NTPClient
     monitor_speed = 115200
+
+    Library dependencies are declared in platformio.ini ([common] lib_deps) -
+    that file is the single source of truth for versions.
 
 ****************************************************/
 
@@ -54,7 +56,7 @@
 // Use correct case to avoid build issues on case-sensitive filesystems
 #include "Private.h"      // Passwords etc. not for GitHub
 #include <PubSubClient.h> // Arduino Client for MQTT https://github.com/knolleary/pubsubclient
-#include <ArduinoJson.h>  // Updated ArduinoJson to Version 6. For sending MQTT JSON messages https://bblanchon.github.io/ArduinoJson/
+#include <ArduinoJson.h>  // ArduinoJson v6 (see platformio.ini). For sending MQTT JSON messages https://bblanchon.github.io/ArduinoJson/
 #include <Arduino.h>      // Core Arduino library https://github.com/arduino/Arduino
 #include <limits.h>       // For ULONG_MAX constant
 #include <Controllino.h>  // Core Arduino Controllino library https://github.com/CONTROLLINO-PLC/CONTROLLINO_Library
