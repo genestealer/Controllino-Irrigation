@@ -2,8 +2,12 @@
 #include <string.h>
 #include <unity.h>
 
-void setUp() {}
-void tearDown() {}
+void setUp()
+{
+}
+void tearDown()
+{
+}
 
 static void assertIso(uint32_t epoch, const char *expected)
 {

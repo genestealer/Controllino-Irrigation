@@ -54,17 +54,17 @@
 
 // Note: Libraries are included in "Project Dependencies" file platformio.ini
 // Use correct case to avoid build issues on case-sensitive filesystems
-#include "Private.h"      // Passwords etc. not for GitHub
+#include "Private.h"         // Passwords etc. not for GitHub
 #include <IrrigationLogic.h> // Hardware-independent helpers (lib/IrrigationLogic, unit tested natively)
-#include <PubSubClient.h> // Arduino Client for MQTT https://github.com/knolleary/pubsubclient
-#include <ArduinoJson.h>  // ArduinoJson v6 (see platformio.ini). For sending MQTT JSON messages https://bblanchon.github.io/ArduinoJson/
-#include <Arduino.h>      // Core Arduino library https://github.com/arduino/Arduino
-#include <limits.h>       // For ULONG_MAX constant
-#include <Controllino.h>  // Core Arduino Controllino library https://github.com/CONTROLLINO-PLC/CONTROLLINO_Library
-#include <SPI.h>          // Arduino Serial Peripheral Interface - for Ethernet connection https://www.arduino.cc/en/reference/SPI
-#include <Ethernet.h>     // Arduino Ethernet https://www.arduino.cc/en/reference/Ethernet
-#include <Dns.h>          // Ethernet library DNS client, used for bounded-time host lookups
-#include <avr/wdt.h>      // Watchdog timer library
+#include <PubSubClient.h>    // Arduino Client for MQTT https://github.com/knolleary/pubsubclient
+#include <ArduinoJson.h>     // ArduinoJson v6 (see platformio.ini). For sending MQTT JSON messages https://bblanchon.github.io/ArduinoJson/
+#include <Arduino.h>         // Core Arduino library https://github.com/arduino/Arduino
+#include <limits.h>          // For ULONG_MAX constant
+#include <Controllino.h>     // Core Arduino Controllino library https://github.com/CONTROLLINO-PLC/CONTROLLINO_Library
+#include <SPI.h>             // Arduino Serial Peripheral Interface - for Ethernet connection https://www.arduino.cc/en/reference/SPI
+#include <Ethernet.h>        // Arduino Ethernet https://www.arduino.cc/en/reference/Ethernet
+#include <Dns.h>             // Ethernet library DNS client, used for bounded-time host lookups
+#include <avr/wdt.h>         // Watchdog timer library
 #include <NTPClient.h>
 #include <EthernetUdp.h> // Use EthernetUdp for NTP communication
 
@@ -118,7 +118,6 @@ const unsigned long rebootIntervalDays = 7; // Reboot after this many days of up
 unsigned long lastNtpUpdateDate = ULONG_MAX;
 
 // MQTT Settings
-char message_buff[100];
 unsigned long lastReconnectAttempt = 0;           // Reconnecting MQTT - non-blocking https://github.com/knolleary/pubsubclient/blob/master/examples/mqtt_reconnect_nonblocking/mqtt_reconnect_nonblocking.ino
 const char *mqtt_server = secret_mqtt_server;     // E.G. 192.168.1.xx
 const char *clientName = secret_clientName;       // Client to report to MQTT
@@ -142,9 +141,9 @@ const char *const commandClose = "CLOSE";
 const uint16_t mqttPort = 1883;
 const unsigned long mqttReconnectIntervalMs = 5000UL; // Delay between non-blocking MQTT reconnect attempts
 
-bool willRetain = true;              // MQTT Last Will and Testament
+bool willRetain = true;                   // MQTT Last Will and Testament
 const char *willMessage = payloadOffline; // MQTT Last Will and Testament Message
-#define json_buffer_size (256)       // Correct buffer overflow, ref https://github.com/knolleary/pubsubclient/commit/98ad16eff8848bffeb812c4d347dfdb5ddef5a31
+#define json_buffer_size (256)            // Correct buffer overflow, ref https://github.com/knolleary/pubsubclient/commit/98ad16eff8848bffeb812c4d347dfdb5ddef5a31
 int noMqttConnectionCount = 0;
 const int noMqttConnectionCountLimit = 5; // Maximum MQTT reconnection attempts before Ethernet reset
 // MQTT Watchdog duration control. Must be unique per controller, otherwise one
@@ -221,7 +220,7 @@ const uint8_t valveCount = sizeof(valves) / sizeof(valves[0]);
 // Watchdog duration timer, to set maximum duration in milliseconds keep outputs on. (In case of network/server connection break)
 const unsigned long msPerMinute = 60000UL;
 const int defaultWatchdogMinutes = 60;
-int watchdogDurationMinutes = defaultWatchdogMinutes; // Controllable via MQTT (0 = disabled)
+int watchdogDurationMinutes = defaultWatchdogMinutes;                               // Controllable via MQTT (0 = disabled)
 unsigned long watchdogDurationTimeSetMillis = defaultWatchdogMinutes * msPerMinute; // Derived from watchdogDurationMinutes
 
 /*
@@ -312,9 +311,6 @@ void checkEthernetConnection()
   // A DHCP renew/rebind can take ~5 s; restart the watchdog window before the
   // MQTT processing that follows in loop().
   wdt_reset();
-  // The 2 lines below cause a crash for some reason!!!
-  // print your local IP address:
-  // Serial.println("Current IP address: " + Ethernet.localIP());
 }
 
 // Record the boot moment (in Unix epoch seconds) the first time a valid NTP
@@ -719,68 +715,72 @@ boolean mqttReconnect()
 }
 
 /*
-  Checks if connection to the MQTT server is ok. Client connected
-  using a non-blocking reconnect function. If the client loses
-  its connection, it attempts to reconnect every 5 seconds
-  without blocking the main loop.
-  Called from main loop.
-  If MQTT connection fails after x attempts it tries to reconnect ethernet
-  If ethernet connections fails after x attempts it reboots the esp
+  Escalate repeated MQTT connection failures: after noMqttConnectionCountLimit
+  failed attempts, re-initialise Ethernet; after noEthernetConnectionCountRebootLimit
+  failed Ethernet re-initialisations, reboot the board.
+*/
+void handleMqttConnectFailure()
+{
+  noMqttConnectionCount++;
+  Serial.print(F("MQTT connection attempt number: "));
+  Serial.println(noMqttConnectionCount);
+  if (noMqttConnectionCount <= noMqttConnectionCountLimit)
+  {
+    return;
+  }
+
+  noMqttConnectionCount = 0;
+  Serial.println(F("  MQTT connection count limit reached, reconnecting ethernet"));
+  if (setup_ethernet())
+  {
+    return;
+  }
+
+  noEthernetConnectionCountRebootCount++;
+  Serial.print(F("  Ethernet connection attempt number: "));
+  Serial.println(noEthernetConnectionCountRebootCount);
+  if (noEthernetConnectionCountRebootCount <= noEthernetConnectionCountRebootLimit)
+  {
+    return;
+  }
+
+  Serial.println(F("   Ethernet re-connection count limit reached, reboot arduino"));
+  rebootArduino();
+}
+
+/*
+  Keep the MQTT connection alive. While connected, service the client. While
+  disconnected, make one non-blocking reconnect attempt every
+  mqttReconnectIntervalMs so the main loop (valve state machines, timeouts)
+  keeps running. Called from the main loop.
 */
 void checkMqttConnection()
 {
-  if (!mqttClient.connected())
+  if (mqttClient.connected())
   {
-    // We are not connected. Turn off the ethernet LED
-    digitalWrite(DIGITAL_PIN_LED_MQTT_CONNECTED, LOW);
-    unsigned long now = millis();
-    if (now - lastReconnectAttempt > mqttReconnectIntervalMs)
-    {
-      lastReconnectAttempt = now;
-      // Attempt to reconnect
-      if (mqttReconnect())
-      {
-        // We are connected.
-        lastReconnectAttempt = 0;
-        noMqttConnectionCount = 0;
-        noEthernetConnectionCountRebootCount = 0;
-        digitalWrite(DIGITAL_PIN_LED_MQTT_CONNECTED, HIGH);
-      }
-      else
-      {
-        // Connection to MQTT failed.
-        // If no connection after x attempts, then reconnect ethernet, if no connection after x attempts reboot.
-        noMqttConnectionCount++; // Increment the counter
-        Serial.print(F("MQTT connection attempt number: "));
-        Serial.println(noMqttConnectionCount);
-        if (noMqttConnectionCount > noMqttConnectionCountLimit)
-        {
-          // Max MQTT connection attempts reached, reconnect ethernet.
-          noMqttConnectionCount = 0; // Reset MQTT connection attempt counter.
-          Serial.println(F("  MQTT connection count limit reached, reconnecting ethernet"));
-          // Try to reconnect Ethernet, if this fails after x attemps then reboot.
-          if (!setup_ethernet())
-          {
-            noEthernetConnectionCountRebootCount++; // Increment the counter
-            Serial.print(F("  Ethernet connection attempt number: "));
-            Serial.println(noEthernetConnectionCountRebootCount);
-            if (noEthernetConnectionCountRebootCount > noEthernetConnectionCountRebootLimit)
-            {
-              Serial.println(F("   Ethernet re-connection count limit reached, reboot arduino"));
-              // Reboot
-              rebootArduino();
-            }
-          }
-        }
-      }
-    }
-  }
-  else
-  {
-    // Client connected: MQTT client loop processing
     wdt_reset();
     mqttClient.loop();
+    return;
   }
+
+  digitalWrite(DIGITAL_PIN_LED_MQTT_CONNECTED, LOW);
+  unsigned long now = millis();
+  if (now - lastReconnectAttempt <= mqttReconnectIntervalMs)
+  {
+    return;
+  }
+  lastReconnectAttempt = now;
+
+  if (!mqttReconnect())
+  {
+    handleMqttConnectFailure();
+    return;
+  }
+
+  lastReconnectAttempt = 0;
+  noMqttConnectionCount = 0;
+  noEthernetConnectionCountRebootCount = 0;
+  digitalWrite(DIGITAL_PIN_LED_MQTT_CONNECTED, HIGH);
 }
 
 /*
@@ -882,6 +882,21 @@ void handleWatchdogCommand(const char *msg)
   publishWatchdogState(); // Confirm the change
 }
 
+// Route a (trimmed) command payload to the valve or watchdog it targets.
+void dispatchMqttCommand(const char *topic, const char *msg)
+{
+  // Valve commands use OPEN/CLOSE per the HA valve standard
+  const int8_t valveIndex = findValveByCommandTopic(topic);
+  if (valveIndex >= 0)
+  {
+    applyValveCommand(valveIndex, parseValveCommand(msg));
+  }
+  else if (strcmp(topic, watchdogCommandTopic) == 0)
+  {
+    handleWatchdogCommand(msg);
+  }
+}
+
 // MQTT payload
 void mqttcallback(char *topic, byte *payload, unsigned int length)
 {
@@ -898,16 +913,17 @@ void mqttcallback(char *topic, byte *payload, unsigned int length)
   Serial.print(topic);
   Serial.println(F("]"));
 
-  // Safely copy the payload into message_buff and null-terminate it
-  unsigned int copyLen = length < sizeof(message_buff) - 1 ? length : sizeof(message_buff) - 1;
-  memcpy(message_buff, payload, copyLen);
-  message_buff[copyLen] = '\0'; // Ensure null-termination
+  // Safely copy the payload into a local buffer and null-terminate it
+  char messageBuffer[100];
+  unsigned int copyLen = length < sizeof(messageBuffer) - 1 ? length : sizeof(messageBuffer) - 1;
+  memcpy(messageBuffer, payload, copyLen);
+  messageBuffer[copyLen] = '\0';
 
   Serial.print(F("  Payload: "));
-  Serial.println(message_buff);
+  Serial.println(messageBuffer);
 
   // Ignore truncated payloads rather than acting on a partial command.
-  if (length >= sizeof(message_buff))
+  if (length >= sizeof(messageBuffer))
   {
     Serial.print(F("  WARNING: Payload too long ("));
     Serial.print(length);
@@ -916,18 +932,8 @@ void mqttcallback(char *topic, byte *payload, unsigned int length)
     return;
   }
 
-  char *msg = trimWhitespace(message_buff);
-
-  // Process valve commands (OPEN/CLOSE format per HA valve standard)
-  const int8_t valveIndex = findValveByCommandTopic(topic);
-  if (valveIndex >= 0)
-  {
-    applyValveCommand(valveIndex, parseValveCommand(msg));
-  }
-  else if (strcmp(topic, watchdogCommandTopic) == 0)
-  {
-    handleWatchdogCommand(msg);
-  }
+  char *msg = trimWhitespace(messageBuffer);
+  dispatchMqttCommand(topic, msg);
 
   digitalWrite(DIGITAL_PIN_LED_MQTT_FLASH, LOW);
 
@@ -1230,6 +1236,27 @@ void customLoop()
   updateStatusLeds();
 }
 
+// Configure the status LED outputs and their boot-time states.
+void setupStatusLeds()
+{
+  pinMode(DIGITAL_PIN_LED_POWER_STATUS, OUTPUT);
+  pinMode(DIGITAL_PIN_LED_MQTT_CONNECTED, OUTPUT);
+  pinMode(DIGITAL_PIN_LED_NETWORK_CONNECTED, OUTPUT);
+  pinMode(DIGITAL_PIN_LED_MQTT_FLASH, OUTPUT);
+  pinMode(DIGITAL_PIN_LED_HEARTBEAT, OUTPUT);
+  pinMode(DIGITAL_PIN_LED_TIME_SYNCED, OUTPUT);
+  pinMode(DIGITAL_PIN_LED_FAULT, OUTPUT);
+
+  digitalWrite(DIGITAL_PIN_LED_POWER_STATUS, HIGH);
+  digitalWrite(DIGITAL_PIN_LED_MQTT_CONNECTED, LOW);
+  digitalWrite(DIGITAL_PIN_LED_NETWORK_CONNECTED, LOW);
+  digitalWrite(DIGITAL_PIN_LED_MQTT_FLASH, LOW);
+  digitalWrite(DIGITAL_PIN_LED_HEARTBEAT, LOW);
+  digitalWrite(DIGITAL_PIN_LED_TIME_SYNCED, LOW);
+  // Fault LED on at boot; cleared by updateStatusLeds() once MQTT connects.
+  digitalWrite(DIGITAL_PIN_LED_FAULT, HIGH);
+}
+
 void setup()
 {
   // Clear the reset flags and disable the watchdog straight away so a
@@ -1243,23 +1270,7 @@ void setup()
 
   // Initialize pins
   Serial.println(F("Setup pins.."));
-  pinMode(DIGITAL_PIN_LED_POWER_STATUS, OUTPUT);
-  pinMode(DIGITAL_PIN_LED_MQTT_CONNECTED, OUTPUT);
-  pinMode(DIGITAL_PIN_LED_NETWORK_CONNECTED, OUTPUT);
-  pinMode(DIGITAL_PIN_LED_MQTT_FLASH, OUTPUT);
-  pinMode(DIGITAL_PIN_LED_HEARTBEAT, OUTPUT);
-  pinMode(DIGITAL_PIN_LED_TIME_SYNCED, OUTPUT);
-  pinMode(DIGITAL_PIN_LED_FAULT, OUTPUT);
-
-  // Initialize pin start values
-  digitalWrite(DIGITAL_PIN_LED_POWER_STATUS, HIGH);
-  digitalWrite(DIGITAL_PIN_LED_MQTT_CONNECTED, LOW);
-  digitalWrite(DIGITAL_PIN_LED_NETWORK_CONNECTED, LOW);
-  digitalWrite(DIGITAL_PIN_LED_MQTT_FLASH, LOW);
-  digitalWrite(DIGITAL_PIN_LED_HEARTBEAT, LOW);
-  digitalWrite(DIGITAL_PIN_LED_TIME_SYNCED, LOW);
-  // Fault LED on at boot; cleared by updateStatusLeds() once MQTT connects.
-  digitalWrite(DIGITAL_PIN_LED_FAULT, HIGH);
+  setupStatusLeds();
   delay(250);
   Serial.println(F("  Pins setup complete"));
 
