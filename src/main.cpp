@@ -147,21 +147,6 @@ const char *willMessage = payloadOffline; // MQTT Last Will and Testament Messag
 #define json_buffer_size (256)       // Correct buffer overflow, ref https://github.com/knolleary/pubsubclient/commit/98ad16eff8848bffeb812c4d347dfdb5ddef5a31
 int noMqttConnectionCount = 0;
 const int noMqttConnectionCountLimit = 5; // Maximum MQTT reconnection attempts before Ethernet reset
-// MQTT Subscribe
-const char *subscribeCommandTopic1 = secret_commandTopic1; // E.G. Home/Irrigation/Command1
-const char *subscribeCommandTopic2 = secret_commandTopic2; // E.G. Home/Irrigation/Command2
-const char *subscribeCommandTopic3 = secret_commandTopic3; // E.G. Home/Irrigation/Command3
-const char *subscribeCommandTopic4 = secret_commandTopic4; // E.G. Home/Irrigation/Command4
-// MQTT State publish topics (for HA discovery switch state)
-const char *stateTopic1 = secret_stateTopic1; // E.G. Home/Irrigation/State1
-const char *stateTopic2 = secret_stateTopic2; // E.G. Home/Irrigation/State2
-const char *stateTopic3 = secret_stateTopic3; // E.G. Home/Irrigation/State3
-const char *stateTopic4 = secret_stateTopic4; // E.G. Home/Irrigation/State4
-// Friendly names shown in Home Assistant for each valve
-const char *valveName1 = secret_valveName1;
-const char *valveName2 = secret_valveName2;
-const char *valveName3 = secret_valveName3;
-const char *valveName4 = secret_valveName4;
 // MQTT Watchdog duration control. Must be unique per controller, otherwise one
 // controller's setting (including 0 = disabled) would apply to every controller.
 #if !defined(secret_watchdogCommandTopic) || !defined(secret_watchdogStateTopic)
@@ -201,72 +186,43 @@ const int DIGITAL_PIN_LED_FAULT = CONTROLLINO_D6;       // On while disconnected
 const unsigned long heartbeatToggleIntervalMs = 500UL;  // Heartbeat LED toggle period (~1 Hz blink)
 const unsigned long ethernetCheckIntervalMs = 60000UL;  // DHCP lease maintenance interval
 
-// Relay output pins
-const int DIGITAL_PIN_OUTPUT_ONE = CONTROLLINO_SCREW_TERMINAL_DIGITAL_OUT_11;   // Define output one
-const int DIGITAL_PIN_OUTPUT_TWO = CONTROLLINO_SCREW_TERMINAL_DIGITAL_OUT_10;   // Define output two
-const int DIGITAL_PIN_OUTPUT_THREE = CONTROLLINO_SCREW_TERMINAL_DIGITAL_OUT_09; // Define output three
-const int DIGITAL_PIN_OUTPUT_FOUR = CONTROLLINO_SCREW_TERMINAL_DIGITAL_OUT_08;  // Define output four
-
-// Output powered status
-bool outputOnePoweredStatus = false;
-bool outputTwoPoweredStatus = false;
-bool outputThreePoweredStatus = false;
-bool outputFourPoweredStatus = false;
-
-// Define state machine states
-typedef enum
+// Valve state machine. Commands move a valve to Start/Stop; the state machine
+// then drives the output and returns it to On/Idle.
+enum ValveState : uint8_t
 {
-  s_idle1 = 0,        // state idle
-  s_Output1Start = 1, // state start
-  s_Output1On = 2,    // state on
-  s_Output1Stop = 3,  // state stop
-} e_state1;
-e_state1 stateMachine1 = s_idle1;
+  valveIdle = 0,
+  valveStart = 1,
+  valveOn = 2,
+  valveStop = 3,
+};
 
-typedef enum
+// One irrigation valve: its output pin, MQTT topics, Home Assistant name and
+// runtime state. Each valve has its own independent timeout timer.
+struct Valve
 {
-  s_idle2 = 0,        // state idle
-  s_Output2Start = 1, // state start
-  s_Output2On = 2,    // state on
-  s_Output2Stop = 3,  // state stop
-} e_state2;
-e_state2 stateMachine2 = s_idle2;
+  const uint8_t pin;
+  const char *const commandTopic; // E.G. HOME/Irrigation1/OutputOne/Command
+  const char *const stateTopic;   // E.G. HOME/Irrigation1/OutputOne/State
+  const char *const name;         // Friendly name shown in Home Assistant
+  bool poweredOn;
+  ValveState state;
+  unsigned long onSinceMillis; // When the valve was last switched on (timeout start)
+};
 
-typedef enum
-{
-  s_idle3 = 0,        // state idle
-  s_Output3Start = 1, // state start
-  s_Output3On = 2,    // state on
-  s_Output3Stop = 3,  // state stop
-} e_state3;
-e_state3 stateMachine3 = s_idle3;
-
-typedef enum
-{
-  s_idle4 = 0,        // state idle
-  s_Output4Start = 1, // state start
-  s_Output4On = 2,    // state on
-  s_Output4Stop = 3,  // state stop
-} e_state4;
-e_state4 stateMachine4 = s_idle4;
-
-typedef enum
-{
-  outputOne = 0,
-  outputTwo = 1,
-  outputThree = 2,
-  outputFour = 3,
-} irrigationOutputs;
+// Valve N is reported to MQTT/HA as "valveN" / "ValveN" (1-based).
+Valve valves[] = {
+    {CONTROLLINO_SCREW_TERMINAL_DIGITAL_OUT_11, secret_commandTopic1, secret_stateTopic1, secret_valveName1, false, valveIdle, 0UL},
+    {CONTROLLINO_SCREW_TERMINAL_DIGITAL_OUT_10, secret_commandTopic2, secret_stateTopic2, secret_valveName2, false, valveIdle, 0UL},
+    {CONTROLLINO_SCREW_TERMINAL_DIGITAL_OUT_09, secret_commandTopic3, secret_stateTopic3, secret_valveName3, false, valveIdle, 0UL},
+    {CONTROLLINO_SCREW_TERMINAL_DIGITAL_OUT_08, secret_commandTopic4, secret_stateTopic4, secret_valveName4, false, valveIdle, 0UL},
+};
+const uint8_t valveCount = sizeof(valves) / sizeof(valves[0]);
 
 // Watchdog duration timer, to set maximum duration in milliseconds keep outputs on. (In case of network/server connection break)
 const unsigned long msPerMinute = 60000UL;
 const int defaultWatchdogMinutes = 60;
 int watchdogDurationMinutes = defaultWatchdogMinutes; // Controllable via MQTT (0 = disabled)
 unsigned long watchdogDurationTimeSetMillis = defaultWatchdogMinutes * msPerMinute; // Derived from watchdogDurationMinutes
-// Per-valve watchdog start time. Each valve has its own independent timer so
-// that turning one valve on does not affect the timeout of another. Indexed by
-// the irrigationOutputs enum (outputOne..outputFour).
-unsigned long watchdogTimeStarted[4] = {0UL, 0UL, 0UL, 0UL};
 
 /*
 Reboot the Arduino using the watchdog timer.
@@ -446,40 +402,22 @@ __attribute__((noinline)) void publishNodeHealth()
   Serial.println(F("  Completed publishNodeHealth() function"));
 }
 
-// Publish valve state to its dedicated state topic for HA
-void publishValveState(uint8_t valveIndex, bool isOn)
+// Publish a valve's state (index 0-based) to its dedicated state topic for HA
+void publishValveState(uint8_t index)
 {
-  const char *topic = nullptr;
-  switch (valveIndex)
-  {
-  case 1:
-    topic = stateTopic1;
-    break;
-  case 2:
-    topic = stateTopic2;
-    break;
-  case 3:
-    topic = stateTopic3;
-    break;
-  case 4:
-    topic = stateTopic4;
-    break;
-  default:
-    return;
-  }
-  // Use proper valve state payloads: "open" or "closed"
-  const char *payload = isOn ? payloadOpen : payloadClosed;
+  const Valve &valve = valves[index];
+  const char *payload = valve.poweredOn ? payloadOpen : payloadClosed;
   wdt_reset();
-  if (!mqttClient.publish(topic, payload, true))
+  if (!mqttClient.publish(valve.stateTopic, payload, true))
   {
     Serial.print(F("  Failed to publish valve state to ["));
-    Serial.print(topic);
+    Serial.print(valve.stateTopic);
     Serial.println(F("]"));
   }
   else
   {
     Serial.print(F("  Published valve "));
-    Serial.print(valveIndex);
+    Serial.print(index + 1);
     Serial.print(F(" state: "));
     Serial.println(payload);
   }
@@ -487,10 +425,10 @@ void publishValveState(uint8_t valveIndex, bool isOn)
 
 void publishAllValveStates()
 {
-  publishValveState(1, outputOnePoweredStatus);
-  publishValveState(2, outputTwoPoweredStatus);
-  publishValveState(3, outputThreePoweredStatus);
-  publishValveState(4, outputFourPoweredStatus);
+  for (uint8_t i = 0; i < valveCount; i++)
+  {
+    publishValveState(i);
+  }
 }
 
 // Publish watchdog duration state to MQTT
@@ -580,35 +518,10 @@ void publishHADiscovery()
   // Build and publish valve configs for 4 irrigation valves
   for (uint8_t i = 1; i <= 4; i++)
   {
-    // Friendly name and topics per valve
-    const char *cmdTopic = nullptr;
-    const char *stTopic = nullptr;
-    const char *vName = nullptr;
-    switch (i)
-    {
-    case 1:
-      cmdTopic = subscribeCommandTopic1;
-      stTopic = stateTopic1;
-      vName = valveName1;
-      break;
-    case 2:
-      cmdTopic = subscribeCommandTopic2;
-      stTopic = stateTopic2;
-      vName = valveName2;
-      break;
-    case 3:
-      cmdTopic = subscribeCommandTopic3;
-      stTopic = stateTopic3;
-      vName = valveName3;
-      break;
-    case 4:
-      cmdTopic = subscribeCommandTopic4;
-      stTopic = stateTopic4;
-      vName = valveName4;
-      break;
-    default:
-      continue; // skip any unexpected index
-    }
+    const Valve &valve = valves[i - 1];
+    const char *cmdTopic = valve.commandTopic;
+    const char *stTopic = valve.stateTopic;
+    const char *vName = valve.name;
     {
       // Keep valve buffers scoped to this block to reduce peak stack usage.
       StaticJsonDocument<384> cfg;
@@ -818,10 +731,10 @@ void publishHADiscovery()
 // Subscribe to MQTT topics
 void mqttSubscribe()
 {
-  mqttClient.subscribe(subscribeCommandTopic1);
-  mqttClient.subscribe(subscribeCommandTopic2);
-  mqttClient.subscribe(subscribeCommandTopic3);
-  mqttClient.subscribe(subscribeCommandTopic4);
+  for (uint8_t i = 0; i < valveCount; i++)
+  {
+    mqttClient.subscribe(valves[i].commandTopic);
+  }
   mqttClient.subscribe(watchdogCommandTopic);
 }
 
@@ -948,10 +861,12 @@ __attribute__((noinline)) void publishStatusJson()
   // Use a static JSON document with bounded capacity (saves SRAM and avoids dynamic allocation)
   StaticJsonDocument<json_buffer_size> doc;
   // Publish valve states as "open" or "closed" to match HA valve entity standards
-  doc["Valve1"] = outputOnePoweredStatus ? payloadOpen : payloadClosed;
-  doc["Valve2"] = outputTwoPoweredStatus ? payloadOpen : payloadClosed;
-  doc["Valve3"] = outputThreePoweredStatus ? payloadOpen : payloadClosed;
-  doc["Valve4"] = outputFourPoweredStatus ? payloadOpen : payloadClosed;
+  char key[8]; // "ValveN"; a non-const key is copied into the document
+  for (uint8_t i = 0; i < valveCount; i++)
+  {
+    snprintf(key, sizeof(key), "Valve%u", i + 1);
+    doc[key] = valves[i].poweredOn ? payloadOpen : payloadClosed;
+  }
   doc["WatchdogMinutes"] = watchdogDurationMinutes;
   serializeJsonPretty(doc, Serial);
   Serial.println(); // Add new line as serializeJson() leaves the line open.
@@ -997,6 +912,45 @@ void mqttPublishStatusData(bool ignorePublishInterval)
   }
 }
 
+// Index of the valve whose command topic matches, or -1 if none does.
+int8_t findValveByCommandTopic(const char *topic)
+{
+  for (uint8_t i = 0; i < valveCount; i++)
+  {
+    if (strcmp(topic, valves[i].commandTopic) == 0)
+    {
+      return (int8_t)i;
+    }
+  }
+  return -1;
+}
+
+// Queue an open/close for the valve's state machine; unknown commands are ignored.
+void applyValveCommand(uint8_t index, ValveCommand cmd)
+{
+  if (cmd == cmdOpen)
+    valves[index].state = valveStart;
+  else if (cmd == cmdClose)
+    valves[index].state = valveStop;
+}
+
+void handleWatchdogCommand(const char *msg)
+{
+  int newDuration = 0;
+  if (!parseWatchdogMinutes(msg, newDuration))
+  {
+    Serial.print(F("  Invalid watchdog duration: '"));
+    Serial.print(msg);
+    Serial.print(F("' (must be 0-"));
+    Serial.print(kWatchdogMaxMinutes);
+    Serial.println(F(" minutes)"));
+    return;
+  }
+  watchdogDurationMinutes = newDuration;
+  updateWatchdogDuration();
+  publishWatchdogState(); // Confirm the change
+}
+
 // MQTT payload
 void mqttcallback(char *topic, byte *payload, unsigned int length)
 {
@@ -1034,53 +988,14 @@ void mqttcallback(char *topic, byte *payload, unsigned int length)
   char *msg = trimWhitespace(message_buff);
 
   // Process valve commands (OPEN/CLOSE format per HA valve standard)
-  const ValveCommand cmd = parseValveCommand(msg);
-  if (strcmp(topic, subscribeCommandTopic1) == 0)
+  const int8_t valveIndex = findValveByCommandTopic(topic);
+  if (valveIndex >= 0)
   {
-    if (cmd == cmdOpen)
-      stateMachine1 = s_Output1Start; // Set output one to be on
-    else if (cmd == cmdClose)
-      stateMachine1 = s_Output1Stop; // Set output one to be off
+    applyValveCommand(valveIndex, parseValveCommand(msg));
   }
-  else if (strcmp(topic, subscribeCommandTopic2) == 0)
-  {
-    if (cmd == cmdOpen)
-      stateMachine2 = s_Output2Start; // Set output two to be on
-    else if (cmd == cmdClose)
-      stateMachine2 = s_Output2Stop; // Set output two to be off
-  }
-  else if (strcmp(topic, subscribeCommandTopic3) == 0)
-  {
-    if (cmd == cmdOpen)
-      stateMachine3 = s_Output3Start; // Set output three to be on
-    else if (cmd == cmdClose)
-      stateMachine3 = s_Output3Stop; // Set output three to be off
-  }
-  else if (strcmp(topic, subscribeCommandTopic4) == 0)
-  {
-    if (cmd == cmdOpen)
-      stateMachine4 = s_Output4Start; // Set output four to be on
-    else if (cmd == cmdClose)
-      stateMachine4 = s_Output4Stop; // Set output four to be off
-  }
-  // Handle watchdog duration command
   else if (strcmp(topic, watchdogCommandTopic) == 0)
   {
-    int newDuration = 0;
-    if (parseWatchdogMinutes(msg, newDuration))
-    {
-      watchdogDurationMinutes = newDuration;
-      updateWatchdogDuration();
-      publishWatchdogState(); // Confirm the change
-    }
-    else
-    {
-      Serial.print(F("  Invalid watchdog duration: '"));
-      Serial.print(msg);
-      Serial.print(F("' (must be 0-"));
-      Serial.print(kWatchdogMaxMinutes);
-      Serial.println(F(" minutes)"));
-    }
+    handleWatchdogCommand(msg);
   }
 
   digitalWrite(DIGITAL_PIN_LED_MQTT_FLASH, LOW);
@@ -1089,266 +1004,70 @@ void mqttcallback(char *topic, byte *payload, unsigned int length)
   Serial.println();
 }
 
-void controlOutputOne(bool state)
+// Drive a valve output (index 0-based) and publish its new state.
+void controlOutput(uint8_t index, bool on)
 {
-  if (state == true)
+  Valve &valve = valves[index];
+  if (on)
   {
-    // Start this valve's own watchdog timer (independent of other valves).
-    watchdogTimeStarted[outputOne] = millis();
-    // Command the output on.
-    Serial.println(F("controlOutputOne state true"));
-    digitalWrite(DIGITAL_PIN_OUTPUT_ONE, HIGH);
-    outputOnePoweredStatus = true;
+    // Start this valve's own timeout timer (independent of other valves).
+    valve.onSinceMillis = millis();
   }
-  else
-  {
-    // Command the output off.
-    Serial.println(F("controlOutputOne state false"));
-    digitalWrite(DIGITAL_PIN_OUTPUT_ONE, LOW);
-    outputOnePoweredStatus = false;
-  }
-  publishValveState(1, outputOnePoweredStatus);
+  Serial.print(F("Valve "));
+  Serial.print(index + 1);
+  Serial.println(on ? F(" output on") : F(" output off"));
+  digitalWrite(valve.pin, on ? HIGH : LOW);
+  valve.poweredOn = on;
+  publishValveState(index);
 }
 
-void controlOutputTwo(bool state)
-{
-  if (state == true)
-  {
-    // Start this valve's own watchdog timer (independent of other valves).
-    watchdogTimeStarted[outputTwo] = millis();
-    // Command the output on.
-    Serial.println(F("controlOutputTwo state true"));
-    digitalWrite(DIGITAL_PIN_OUTPUT_TWO, HIGH);
-    outputTwoPoweredStatus = true;
-  }
-  else
-  {
-    // Command the output off.
-    Serial.println(F("controlOutputTwo state false"));
-    digitalWrite(DIGITAL_PIN_OUTPUT_TWO, LOW);
-    outputTwoPoweredStatus = false;
-  }
-  publishValveState(2, outputTwoPoweredStatus);
-}
-
-void controlOutputThree(bool state)
-{
-  if (state == true)
-  {
-    // Start this valve's own watchdog timer (independent of other valves).
-    watchdogTimeStarted[outputThree] = millis();
-    // Command the output on.
-    Serial.println(F("controlOutputThree state true"));
-    digitalWrite(DIGITAL_PIN_OUTPUT_THREE, HIGH);
-    outputThreePoweredStatus = true;
-  }
-  else
-  {
-    // Command the output off.
-    Serial.println(F("controlOutputThree state false"));
-    digitalWrite(DIGITAL_PIN_OUTPUT_THREE, LOW);
-    outputThreePoweredStatus = false;
-  }
-  publishValveState(3, outputThreePoweredStatus);
-}
-
-void controlOutputFour(bool state)
-{
-  if (state == true)
-  {
-    // Start this valve's own watchdog timer (independent of other valves).
-    watchdogTimeStarted[outputFour] = millis();
-    // Command the output on.
-    Serial.println(F("controlOutputFour state true"));
-    digitalWrite(DIGITAL_PIN_OUTPUT_FOUR, HIGH);
-    outputFourPoweredStatus = true;
-  }
-  else
-  {
-    // Command the output off.
-    Serial.println(F("controlOutputFour state false"));
-    digitalWrite(DIGITAL_PIN_OUTPUT_FOUR, LOW);
-    outputFourPoweredStatus = false;
-  }
-  publishValveState(4, outputFourPoweredStatus);
-}
-
-// Per-valve watchdog check. Each valve is timed independently from when it was
-// turned on, so one valve timing out never affects another.
-// valveIndex is an irrigationOutputs enum value (outputOne..outputFour).
-bool checkWatchdog(irrigationOutputs valveIndex)
+// True once a valve has been on longer than the configured watchdog duration.
+// Each valve is timed independently, so one timing out never affects another.
+bool valveTimedOut(uint8_t index)
 {
   // A duration of 0 means the watchdog is disabled - never shut off by timeout
   if (watchdogDurationMinutes == 0)
   {
     return false;
   }
-
-  // Check this valve's own elapsed on-time against the configured duration.
-  if (millis() - watchdogTimeStarted[valveIndex] >= watchdogDurationTimeSetMillis)
+  if (millis() - valves[index].onSinceMillis < watchdogDurationTimeSetMillis)
   {
-    Serial.print(F("checkWatchdog: duration exceeded for valve "));
-    Serial.print((int)valveIndex + 1);
-    Serial.println(F(", shutting it down"));
-    return true;
+    return false;
   }
-
-  return false;
+  Serial.print(F("checkWatchdog: duration exceeded for valve "));
+  Serial.print(index + 1);
+  Serial.println(F(", shutting it down"));
+  return true;
 }
 
-// State machines for controller
-// Output 1 State Machine
-void checkState1()
+// Advance one valve's state machine (index 0-based).
+void runValveStateMachine(uint8_t index)
 {
-  switch (stateMachine1)
+  Valve &valve = valves[index];
+  switch (valve.state)
   {
-
-  case s_idle1:
-    // State is currently: idle
+  case valveIdle:
     break;
 
-  case s_Output1Start:
-    // State is currently: starting
-    Serial.println(F("State is currently: starting output one"));
-    // Command the output on.
-    controlOutputOne(true);
+  case valveStart:
+    Serial.print(F("State is currently: starting output "));
+    Serial.println(index + 1);
+    controlOutput(index, true);
     mqttPublishStatusData(true); // Immediate publish cycle
-    // Watchdog timer is managed by checkWatchdog() function
-    stateMachine1 = s_Output1On;
+    valve.state = valveOn;
     break;
 
-  case s_Output1On:
-    // State is currently: On
-    // Check if we need to stop, by checking for watchdog duration timer.
-    if (checkWatchdog(outputOne))
-      stateMachine1 = s_Output1Stop;
+  case valveOn:
+    if (valveTimedOut(index))
+      valve.state = valveStop;
     break;
 
-  case s_Output1Stop:
-    // State is currently: stopping
-    Serial.println(F("State is currently: stopping output one"));
-    // Command the output off.
-    controlOutputOne(false);
+  case valveStop:
+    Serial.print(F("State is currently: stopping output "));
+    Serial.println(index + 1);
+    controlOutput(index, false);
     mqttPublishStatusData(true); // Immediate publish cycle
-    // Set state mahcine to idle on the next loop
-    stateMachine1 = s_idle1;
-    break;
-  }
-}
-
-// Output 2 State Machine
-void checkState2()
-{
-  switch (stateMachine2)
-  {
-
-  case s_idle2:
-    // State is currently: idle
-    break;
-
-  case s_Output2Start:
-    // State is currently: starting
-    Serial.println(F("State is currently: starting output two"));
-    // Command the output on.
-    controlOutputTwo(true);
-    mqttPublishStatusData(true); // Immediate publish cycle
-    // Watchdog timer is managed by checkWatchdog() function
-    stateMachine2 = s_Output2On;
-    break;
-
-  case s_Output2On:
-    // State is currently: On
-    // Check if we need to stop, by checking for watchdog duration timer.
-    if (checkWatchdog(outputTwo))
-      stateMachine2 = s_Output2Stop;
-    break;
-
-  case s_Output2Stop:
-    // State is currently: stopping
-    Serial.println(F("State is currently: stopping output two"));
-    // Command the output off.
-    controlOutputTwo(false);
-    mqttPublishStatusData(true); // Immediate publish cycle
-    // Set state mahcine to idle on the next loop
-    stateMachine2 = s_idle2;
-    break;
-  }
-}
-
-// Output 3 State Machine
-void checkState3()
-{
-  switch (stateMachine3)
-  {
-
-  case s_idle3:
-    // State is currently: idle
-    break;
-
-  case s_Output3Start:
-    // State is currently: starting
-    Serial.println(F("State is currently: starting output three"));
-    // Command the output on.
-    controlOutputThree(true);
-    mqttPublishStatusData(true); // Immediate publish cycle
-    // Watchdog timer is managed by checkWatchdog() function
-    stateMachine3 = s_Output3On;
-    break;
-
-  case s_Output3On:
-    // State is currently: On
-    // Check if we need to stop, by checking for watchdog duration timer.
-    if (checkWatchdog(outputThree))
-      stateMachine3 = s_Output3Stop;
-    break;
-
-  case s_Output3Stop:
-    // State is currently: stopping
-    Serial.println(F("State is currently: stopping output three"));
-    // Command the output off.
-    controlOutputThree(false);
-    mqttPublishStatusData(true); // Immediate publish cycle
-    // Set state mahcine to idle on the next loop
-    stateMachine3 = s_idle3;
-    break;
-  }
-}
-
-// Output 4 State Machine
-void checkState4()
-{
-  switch (stateMachine4)
-  {
-
-  case s_idle4:
-    // State is currently: idle
-    break;
-
-  case s_Output4Start:
-    // State is currently: starting
-    Serial.println(F("State is currently: starting output four"));
-    // Command the output on.
-    controlOutputFour(true);
-    mqttPublishStatusData(true); // Immediate publish cycle
-    // Watchdog timer is managed by checkWatchdog() function
-    stateMachine4 = s_Output4On;
-    break;
-
-  case s_Output4On:
-    // State is currently: On
-    // Check if we need to stop, by checking for watchdog duration timer.
-    if (checkWatchdog(outputFour))
-      stateMachine4 = s_Output4Stop;
-    break;
-
-  case s_Output4Stop:
-    // State is currently: stopping
-    Serial.println(F("State is currently: stopping output four"));
-    // Command the output off.
-    controlOutputFour(false);
-    mqttPublishStatusData(true); // Immediate publish cycle
-    // Set state mahcine to idle on the next loop
-    stateMachine4 = s_idle4;
+    valve.state = valveIdle;
     break;
   }
 }
@@ -1455,8 +1174,14 @@ void updateNTPTime()
 // True while any valve is open or has a pending state-machine transition.
 bool anyValveActive()
 {
-  return outputOnePoweredStatus || outputTwoPoweredStatus || outputThreePoweredStatus || outputFourPoweredStatus ||
-         stateMachine1 != s_idle1 || stateMachine2 != s_idle2 || stateMachine3 != s_idle3 || stateMachine4 != s_idle4;
+  for (uint8_t i = 0; i < valveCount; i++)
+  {
+    if (valves[i].poweredOn || valves[i].state != valveIdle)
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 /*
@@ -1537,17 +1262,15 @@ void updateStatusLeds()
 // Custom setup for this program.
 void customSetup()
 {
-  // Initialize pins
-  pinMode(DIGITAL_PIN_OUTPUT_ONE, OUTPUT);
-  pinMode(DIGITAL_PIN_OUTPUT_TWO, OUTPUT);
-  pinMode(DIGITAL_PIN_OUTPUT_THREE, OUTPUT);
-  pinMode(DIGITAL_PIN_OUTPUT_FOUR, OUTPUT);
-
-  // Initialize pin start values
-  digitalWrite(DIGITAL_PIN_OUTPUT_ONE, LOW);
-  digitalWrite(DIGITAL_PIN_OUTPUT_TWO, LOW);
-  digitalWrite(DIGITAL_PIN_OUTPUT_THREE, LOW);
-  digitalWrite(DIGITAL_PIN_OUTPUT_FOUR, LOW);
+  // Initialize valve outputs, then drive them to their safe (off) state
+  for (uint8_t i = 0; i < valveCount; i++)
+  {
+    pinMode(valves[i].pin, OUTPUT);
+  }
+  for (uint8_t i = 0; i < valveCount; i++)
+  {
+    digitalWrite(valves[i].pin, LOW);
+  }
 
   // Initialize NTP
   setupNTP();
@@ -1556,10 +1279,10 @@ void customSetup()
 // Run the valve state machines (including each valve's timeout check).
 void runValveStateMachines()
 {
-  checkState1();
-  checkState2();
-  checkState3();
-  checkState4();
+  for (uint8_t i = 0; i < valveCount; i++)
+  {
+    runValveStateMachine(i);
+  }
 }
 
 // Custom loop for this program. The valve state machines run separately at the
