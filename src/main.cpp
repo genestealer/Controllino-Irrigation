@@ -132,8 +132,18 @@ const char *haDeviceName = secret_ha_deviceName;
 const char *haDeviceName = secret_clientName;
 #endif
 
+// MQTT payloads shared by state topics, availability and HA discovery.
+const char *const payloadOnline = "online";
+const char *const payloadOffline = "offline";
+const char *const payloadOpen = "open"; // Valve state payloads (HA valve defaults)
+const char *const payloadClosed = "closed";
+const char *const commandOpen = "OPEN"; // Valve command payloads (HA valve defaults)
+const char *const commandClose = "CLOSE";
+const uint16_t mqttPort = 1883;
+const unsigned long mqttReconnectIntervalMs = 5000UL; // Delay between non-blocking MQTT reconnect attempts
+
 bool willRetain = true;              // MQTT Last Will and Testament
-const char *willMessage = "offline"; // MQTT Last Will and Testament Message
+const char *willMessage = payloadOffline; // MQTT Last Will and Testament Message
 #define json_buffer_size (256)       // Correct buffer overflow, ref https://github.com/knolleary/pubsubclient/commit/98ad16eff8848bffeb812c4d347dfdb5ddef5a31
 int noMqttConnectionCount = 0;
 const int noMqttConnectionCountLimit = 5; // Maximum MQTT reconnection attempts before Ethernet reset
@@ -188,6 +198,8 @@ const int DIGITAL_PIN_LED_MQTT_FLASH = CONTROLLINO_D3;
 const int DIGITAL_PIN_LED_HEARTBEAT = CONTROLLINO_D4;   // Blinks ~1 Hz while the main loop is running
 const int DIGITAL_PIN_LED_TIME_SYNCED = CONTROLLINO_D5; // On once a valid NTP time is available
 const int DIGITAL_PIN_LED_FAULT = CONTROLLINO_D6;       // On while disconnected from the MQTT broker
+const unsigned long heartbeatToggleIntervalMs = 500UL;  // Heartbeat LED toggle period (~1 Hz blink)
+const unsigned long ethernetCheckIntervalMs = 60000UL;  // DHCP lease maintenance interval
 
 // Relay output pins
 const int DIGITAL_PIN_OUTPUT_ONE = CONTROLLINO_SCREW_TERMINAL_DIGITAL_OUT_11;   // Define output one
@@ -247,8 +259,10 @@ typedef enum
 } irrigationOutputs;
 
 // Watchdog duration timer, to set maximum duration in milliseconds keep outputs on. (In case of network/server connection break)
-int watchdogDurationMinutes = 60;                        // Default: 60 minutes (controllable via MQTT)
-unsigned long watchdogDurationTimeSetMillis = 3600000UL; // Calculated from watchdogDurationMinutes (60 mins = 3600000 millis)
+const unsigned long msPerMinute = 60000UL;
+const int defaultWatchdogMinutes = 60;
+int watchdogDurationMinutes = defaultWatchdogMinutes; // Controllable via MQTT (0 = disabled)
+unsigned long watchdogDurationTimeSetMillis = defaultWatchdogMinutes * msPerMinute; // Derived from watchdogDurationMinutes
 // Per-valve watchdog start time. Each valve has its own independent timer so
 // that turning one valve on does not affect the timeout of another. Indexed by
 // the irrigationOutputs enum (outputOne..outputFour).
@@ -385,7 +399,7 @@ __attribute__((noinline)) void publishNodeHealth()
 {
   Serial.println(F("Inside publishNodeHealth() function"));
   // Update status to online, retained = true - last will Message will drop in if we go offline
-  mqttClient.publish(publishLastWillTopic, "online", true);
+  mqttClient.publish(publishLastWillTopic, payloadOnline, true);
 
   // Gather data
   char bufIP[16];  // IP address
@@ -454,7 +468,7 @@ void publishValveState(uint8_t valveIndex, bool isOn)
     return;
   }
   // Use proper valve state payloads: "open" or "closed"
-  const char *payload = isOn ? "open" : "closed";
+  const char *payload = isOn ? payloadOpen : payloadClosed;
   wdt_reset();
   if (!mqttClient.publish(topic, payload, true))
   {
@@ -524,7 +538,7 @@ bool publishRetainedJson(const char *topic, const JsonDocument &doc)
 // Update watchdog duration from minutes to milliseconds
 void updateWatchdogDuration()
 {
-  watchdogDurationTimeSetMillis = (unsigned long)watchdogDurationMinutes * 60000UL;
+  watchdogDurationTimeSetMillis = (unsigned long)watchdogDurationMinutes * msPerMinute;
   Serial.print(F("  Watchdog duration updated to "));
   Serial.print(watchdogDurationMinutes);
   Serial.print(F(" minutes ("));
@@ -607,17 +621,17 @@ void publishHADiscovery()
       cfg["cmd_t"] = cmdTopic;
       cfg["stat_t"] = stTopic;
       // Valve command payloads (OPEN/CLOSE are HA defaults)
-      cfg["pl_open"] = "OPEN";
-      cfg["pl_cls"] = "CLOSE";
+      cfg["pl_open"] = commandOpen;
+      cfg["pl_cls"] = commandClose;
       // State payloads (open/closed are HA defaults)
-      cfg["stat_open"] = "open";
-      cfg["stat_clsd"] = "closed";
+      cfg["stat_open"] = payloadOpen;
+      cfg["stat_clsd"] = payloadClosed;
       // Valve does not report position
       cfg["reports_position"] = false;
       // Availability
       cfg["avty_t"] = publishLastWillTopic;
-      cfg["pl_avail"] = "online";
-      cfg["pl_not_avail"] = "offline";
+      cfg["pl_avail"] = payloadOnline;
+      cfg["pl_not_avail"] = payloadOffline;
       // Optimistic mode (state updates immediately without waiting for feedback)
       cfg["optimistic"] = false;
 
@@ -647,14 +661,14 @@ void publishHADiscovery()
       swCfg["unique_id"] = uniqueId;
       swCfg["cmd_t"] = cmdTopic;
       swCfg["stat_t"] = stTopic;
-      swCfg["pl_on"] = "OPEN";
-      swCfg["pl_off"] = "CLOSE";
-      swCfg["stat_on"] = "open";
-      swCfg["stat_off"] = "closed";
+      swCfg["pl_on"] = commandOpen;
+      swCfg["pl_off"] = commandClose;
+      swCfg["stat_on"] = payloadOpen;
+      swCfg["stat_off"] = payloadClosed;
       swCfg["icon"] = "mdi:water";
       swCfg["avty_t"] = publishLastWillTopic;
-      swCfg["pl_avail"] = "online";
-      swCfg["pl_not_avail"] = "offline";
+      swCfg["pl_avail"] = payloadOnline;
+      swCfg["pl_not_avail"] = payloadOffline;
 
       addDeviceAndOrigin(swCfg);
 
@@ -683,13 +697,13 @@ void publishHADiscovery()
     cfg["stat_t"] = watchdogStateTopic;
     cfg["unit_of_meas"] = "min";
     cfg["min"] = 0;
-    cfg["max"] = 120;
+    cfg["max"] = kWatchdogMaxMinutes;
     cfg["step"] = 1;
     cfg["mode"] = "slider";
     cfg["icon"] = "mdi:timer-sand";
     cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = "online";
-    cfg["pl_not_avail"] = "offline";
+    cfg["pl_avail"] = payloadOnline;
+    cfg["pl_not_avail"] = payloadOffline;
     cfg["entity_category"] = "config";
 
     addDeviceAndOrigin(cfg);
@@ -708,13 +722,13 @@ void publishHADiscovery()
     snprintf(uniqueId, sizeof(uniqueId), "%s_online", nodeId);
     cfg["unique_id"] = uniqueId;
     cfg["stat_t"] = publishLastWillTopic;
-    cfg["pl_on"] = "online";
-    cfg["pl_off"] = "offline";
+    cfg["pl_on"] = payloadOnline;
+    cfg["pl_off"] = payloadOffline;
     cfg["dev_cla"] = "connectivity";
     cfg["entity_category"] = "diagnostic";
     cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = "online";
-    cfg["pl_not_avail"] = "offline";
+    cfg["pl_avail"] = payloadOnline;
+    cfg["pl_not_avail"] = payloadOffline;
 
     addDeviceAndOrigin(cfg);
 
@@ -736,8 +750,8 @@ void publishHADiscovery()
     cfg["icon"] = "mdi:ip-network";
     cfg["entity_category"] = "diagnostic";
     cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = "online";
-    cfg["pl_not_avail"] = "offline";
+    cfg["pl_avail"] = payloadOnline;
+    cfg["pl_not_avail"] = payloadOffline;
 
     addDeviceAndOrigin(cfg);
 
@@ -759,8 +773,8 @@ void publishHADiscovery()
     cfg["icon"] = "mdi:lan-connect";
     cfg["entity_category"] = "diagnostic";
     cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = "online";
-    cfg["pl_not_avail"] = "offline";
+    cfg["pl_avail"] = payloadOnline;
+    cfg["pl_not_avail"] = payloadOffline;
 
     addDeviceAndOrigin(cfg);
 
@@ -788,8 +802,8 @@ void publishHADiscovery()
     cfg["icon"] = "mdi:clock-start";
     cfg["entity_category"] = "diagnostic";
     cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = "online";
-    cfg["pl_not_avail"] = "offline";
+    cfg["pl_avail"] = payloadOnline;
+    cfg["pl_not_avail"] = payloadOffline;
 
     addDeviceAndOrigin(cfg);
 
@@ -829,7 +843,7 @@ boolean mqttReconnect()
     Serial.println(F("  Failed to resolve MQTT server."));
     return false;
   }
-  mqttClient.setServer(brokerIp, 1883);
+  mqttClient.setServer(brokerIp, mqttPort);
 
   // Single, non-blocking connection attempt. Retries are handled by
   // checkMqttConnection(), which calls this every 5 seconds without blocking
@@ -876,7 +890,7 @@ void checkMqttConnection()
     // We are not connected. Turn off the ethernet LED
     digitalWrite(DIGITAL_PIN_LED_MQTT_CONNECTED, LOW);
     unsigned long now = millis();
-    if (now - lastReconnectAttempt > 5000)
+    if (now - lastReconnectAttempt > mqttReconnectIntervalMs)
     {
       lastReconnectAttempt = now;
       // Attempt to reconnect
@@ -934,10 +948,10 @@ __attribute__((noinline)) void publishStatusJson()
   // Use a static JSON document with bounded capacity (saves SRAM and avoids dynamic allocation)
   StaticJsonDocument<json_buffer_size> doc;
   // Publish valve states as "open" or "closed" to match HA valve entity standards
-  doc["Valve1"] = outputOnePoweredStatus ? "open" : "closed";
-  doc["Valve2"] = outputTwoPoweredStatus ? "open" : "closed";
-  doc["Valve3"] = outputThreePoweredStatus ? "open" : "closed";
-  doc["Valve4"] = outputFourPoweredStatus ? "open" : "closed";
+  doc["Valve1"] = outputOnePoweredStatus ? payloadOpen : payloadClosed;
+  doc["Valve2"] = outputTwoPoweredStatus ? payloadOpen : payloadClosed;
+  doc["Valve3"] = outputThreePoweredStatus ? payloadOpen : payloadClosed;
+  doc["Valve4"] = outputFourPoweredStatus ? payloadOpen : payloadClosed;
   doc["WatchdogMinutes"] = watchdogDurationMinutes;
   serializeJsonPretty(doc, Serial);
   Serial.println(); // Add new line as serializeJson() leaves the line open.
@@ -1063,7 +1077,9 @@ void mqttcallback(char *topic, byte *payload, unsigned int length)
     {
       Serial.print(F("  Invalid watchdog duration: '"));
       Serial.print(msg);
-      Serial.println(F("' (must be 0-120 minutes)"));
+      Serial.print(F("' (must be 0-"));
+      Serial.print(kWatchdogMaxMinutes);
+      Serial.println(F(" minutes)"));
     }
   }
 
@@ -1383,7 +1399,7 @@ void setupNTP()
     Serial.println(timeClient.getFormattedTime());
     // Record today so updateNTPTime() does not re-sync until tomorrow
     // getEpochTime() returns seconds since Unix epoch; divide by 86400 (seconds/day) to get epoch day
-    lastNtpUpdateDate = timeClient.getEpochTime() / 86400UL;
+    lastNtpUpdateDate = epochDay(timeClient.getEpochTime());
     // Record the boot day so the reboot interval is counted from startup.
     bootEpochDay = lastNtpUpdateDate;
     // Record the boot instant for the Home Assistant uptime sensor.
@@ -1406,7 +1422,7 @@ void setupNTP()
 void updateNTPTime()
 {
   // Get current date as epoch day (days since 1970-01-01)
-  unsigned long currentEpochDay = timeClient.getEpochTime() / 86400UL;
+  unsigned long currentEpochDay = epochDay(timeClient.getEpochTime());
 
   // Only record the date when the update actually succeeds; otherwise
   // lastNtpUpdateDate would be set to an unsynced (near-zero) day and NTP would
@@ -1424,7 +1440,7 @@ void updateNTPTime()
 
   if (syncNtp())
   {
-    lastNtpUpdateDate = timeClient.getEpochTime() / 86400UL;
+    lastNtpUpdateDate = epochDay(timeClient.getEpochTime());
     // Capture the boot instant if the initial sync in setup failed.
     captureBootEpochTime();
     Serial.print(F("NTP updated. Current time: "));
@@ -1457,12 +1473,12 @@ void checkRebootCondition()
   const unsigned long epoch = timeClient.getEpochTime();
 
   // Ignore an unsynced clock (epoch near zero) so we never reboot on bad time.
-  if (epoch < 1000000000UL)
+  if (!isClockSynced(epoch))
   {
     return;
   }
 
-  unsigned long currentEpochDay = epoch / 86400UL;
+  unsigned long currentEpochDay = epochDay(epoch);
 
   // Lazily record the boot day the first time we have a valid clock. This also
   // covers the case where the initial NTP sync in setup failed.
@@ -1503,7 +1519,7 @@ void updateStatusLeds()
   static unsigned long lastHeartbeatToggle = 0;
   static bool heartbeatState = false;
   unsigned long now = millis();
-  if (now - lastHeartbeatToggle >= 500UL)
+  if (now - lastHeartbeatToggle >= heartbeatToggleIntervalMs)
   {
     lastHeartbeatToggle = now;
     heartbeatState = !heartbeatState;
@@ -1512,7 +1528,7 @@ void updateStatusLeds()
 
   // getEpochTime() returns stored time + elapsed millis; it does not trigger a
   // network request, so it is cheap to poll here.
-  bool timeSynced = timeClient.getEpochTime() >= 1000000000UL;
+  bool timeSynced = isClockSynced(timeClient.getEpochTime());
   digitalWrite(DIGITAL_PIN_LED_TIME_SYNCED, timeSynced ? HIGH : LOW);
 
   digitalWrite(DIGITAL_PIN_LED_FAULT, mqttClient.connected() ? LOW : HIGH);
@@ -1605,7 +1621,7 @@ void setup()
 
   // Set MQTT settings
   Serial.println(F("Setup MQTT.."));
-  mqttClient.setServer(mqtt_server, 1883);
+  mqttClient.setServer(mqtt_server, mqttPort);
   // The receive/publish buffer defaults to MQTT_MAX_PACKET_SIZE (platformio.ini).
   // Large JSON payloads are streamed, so it only needs to hold commands and
   // small state messages.
@@ -1641,7 +1657,7 @@ void loop()
 
   // Check ethernet connection periodically for DHCP maintenance
   static unsigned long lastEthernetCheck = 0;
-  if (millis() - lastEthernetCheck >= 60000)
+  if (millis() - lastEthernetCheck >= ethernetCheckIntervalMs)
   { // Check every 60 seconds
     checkEthernetConnection();
     lastEthernetCheck = millis();
