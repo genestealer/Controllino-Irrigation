@@ -66,23 +66,24 @@ Edit `include/Private.h` and fill in:
 - `secret_mqtt_username` / `secret_mqtt_password`
 - `secret_byte` – a unique MAC address for each controller
 - MQTT command and state topics for each valve
+- `secret_watchdogCommandTopic` / `secret_watchdogStateTopic` – watchdog duration topics (must be unique per controller)
 - `ntp_server` – NTP server (default: `pool.ntp.org`)
 
 > `Private.h` is listed in `.gitignore` and will never be committed.
 
 ### 3 – Select your target controller
 
-Two configurations are supported. Set `IRRIGATION_CONTROLLER` in `platformio.ini` (or use the named environments below):
+Two configurations are supported, each with its own PlatformIO environment that sets `IRRIGATION_CONTROLLER`:
 
 | Value | Description |
 |-------|-------------|
-| `1` | Front Garden |
-| `2` | Back Garden (default) |
+| `1` | Front Garden (`front_garden`) |
+| `2` | Back Garden (`back_garden`, default) |
 
 ### 4 – Build and upload
 
 ```bash
-# Build for Back Garden (default)
+# Build for Back Garden (default environment)
 pio run
 
 # Build for Front Garden
@@ -96,7 +97,12 @@ pio run -e front_garden -t upload
 
 # Monitor serial output (115200 baud)
 pio device monitor
+
+# Run the host-side unit tests (needs a host C++ compiler such as gcc/MinGW)
+pio test -e native
 ```
+
+The hardware-independent logic (time formatting, MQTT command and watchdog parsing) lives in `lib/IrrigationLogic` so it can be unit tested on a PC; the tests are in `test/test_logic`.
 
 ---
 
@@ -111,7 +117,9 @@ Valve command payloads follow the [Home Assistant valve](https://www.home-assist
 | Valve open state | `open` |
 | Valve closed state | `closed` |
 
-The watchdog duration (in minutes, range **0–120**) is also exposed as a Home Assistant `number` entity on topic `Home/Irrigation/Watchdog/Command`. Set to `0` to disable the watchdog timeout.
+The watchdog duration (in minutes, range **0–120**) is also exposed as a Home Assistant `number` entity on each controller's `secret_watchdogCommandTopic` (e.g. `HOME/Irrigation1/Watchdog/Command`). Set to `0` to disable the watchdog timeout. Only plain whole numbers are accepted; empty or non-numeric payloads are ignored.
+
+A hardware (AVR) watchdog also resets the controller if the firmware stalls for 8 seconds, which switches all valves off.
 
 ---
 
@@ -119,7 +127,7 @@ The watchdog duration (in minutes, range **0–120**) is also exposed as a Home 
 
 The project includes GitHub Actions workflows for:
 
-- **Build Pipeline** – Builds firmware for all three environments on every push/PR
+- **Build Pipeline** – Builds firmware for both environments (`front_garden`, `back_garden`) and runs the native unit tests on every push/PR
 - **Release Pipeline** – Builds and attaches firmware binaries to GitHub releases
 - **Dependency Check** – Weekly scan for outdated library versions
 
@@ -129,7 +137,7 @@ Firmware artifacts are available for download from the [Actions](https://github.
 
 ## Scheduled maintenance reboot
 
-The firmware reboots once every 7 days during the 2–4 AM window (UTC).
+The firmware reboots after 7 days of uptime, during the 2–4 AM window (UTC). The reboot is postponed while any valve is open.
 NTP is synced on boot via `pool.ntp.org` (configurable in `Private.h`).
 
 ---
@@ -163,7 +171,8 @@ The `platformio.ini` follows PlatformIO best practices:
 - Global `[platformio]` section for project-level settings
 - `[common]` section for shared flags and dependencies (DRY principle)
 - Version-pinned library dependencies for reproducible builds
-- Three named environments: `controllino_maxi`, `front_garden`, `back_garden`
+- Two named firmware environments: `front_garden` and `back_garden`
+- A `native` environment for host-side Unity unit tests (`pio test -e native`)
 - Compiler warnings enabled (`-Wall -Wextra`)
 
 ---

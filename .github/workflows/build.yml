@@ -14,7 +14,8 @@ jobs:
     strategy:
       matrix:
         environment:
-          - controllino_maxi
+          - front_garden
+          - back_garden
 
     steps:
       - name: Checkout code
@@ -55,6 +56,37 @@ jobs:
             .pio/build/${{ matrix.environment }}/firmware.hex
             .pio/build/${{ matrix.environment }}/firmware.elf
           retention-days: 30
+
+  test:
+    name: Unit Tests (native)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            .pio
+          key: ${{ runner.os }}-pio-${{ hashFiles('**/platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          pip install platformio
+
+      - name: Run unit tests
+        run: pio test -e native
 
   check:
     name: Check Code Quality

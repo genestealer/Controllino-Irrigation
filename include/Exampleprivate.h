@@ -47,6 +47,10 @@
 
 #define secret_publishLastWillTopic "HOME/Irrigation1/Status"
 
+// Watchdog duration (minutes) control - must be unique per controller
+#define secret_watchdogCommandTopic "HOME/Irrigation1/Watchdog/Command"
+#define secret_watchdogStateTopic "HOME/Irrigation1/Watchdog/State"
+
 #define secret_publishNodeStatusJsonTopic "HOME/Irrigation1/StatusJSON"
 #define secret_publishNodeHealthJsonTopic "HOME/Irrigation1/NodeHealthJSON"
 
@@ -78,6 +82,10 @@
 #define secret_valveName4 "Back Valve 4"
 
 #define secret_publishLastWillTopic "HOME/Irrigation2/Status"
+
+// Watchdog duration (minutes) control - must be unique per controller
+#define secret_watchdogCommandTopic "HOME/Irrigation2/Watchdog/Command"
+#define secret_watchdogStateTopic "HOME/Irrigation2/Watchdog/State"
 
 #define secret_publishNodeStatusJsonTopic "HOME/Irrigation2/StatusJSON"
 #define secret_publishNodeHealthJsonTopic "HOME/Irrigation2/NodeHealthJSON"
