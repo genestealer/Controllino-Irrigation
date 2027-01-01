@@ -55,6 +55,7 @@
 // Note: Libraries are included in "Project Dependencies" file platformio.ini
 // Use correct case to avoid build issues on case-sensitive filesystems
 #include "Private.h"      // Passwords etc. not for GitHub
+#include <IrrigationLogic.h> // Hardware-independent helpers (lib/IrrigationLogic, unit tested natively)
 #include <PubSubClient.h> // Arduino Client for MQTT https://github.com/knolleary/pubsubclient
 #include <ArduinoJson.h>  // ArduinoJson v6 (see platformio.ini). For sending MQTT JSON messages https://bblanchon.github.io/ArduinoJson/
 #include <Arduino.h>      // Core Arduino library https://github.com/arduino/Arduino
@@ -346,60 +347,6 @@ void checkEthernetConnection()
   // Serial.println("Current IP address: " + Ethernet.localIP());
 }
 
-// Convert a Unix epoch (UTC seconds) into an ISO 8601 string of the form
-// "YYYY-MM-DDTHH:MM:SS+00:00". Done manually rather than using gmtime() because
-// avr-libc's time functions use a 2000-01-01 epoch, which would offset NTP's
-// 1970-based values. out must be at least 26 bytes.
-void epochToIso8601(unsigned long epoch, char *out, size_t outLen)
-{
-  unsigned long days = epoch / 86400UL;
-  unsigned long rem = epoch % 86400UL;
-  int hours = (int)(rem / 3600UL);
-  int minutes = (int)((rem % 3600UL) / 60UL);
-  int seconds = (int)(rem % 60UL);
-
-  // Walk forward from 1970 accounting for leap years to find the year.
-  long year = 1970;
-  while (true)
-  {
-    bool leap = ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0));
-    unsigned long daysInYear = leap ? 366UL : 365UL;
-    if (days >= daysInYear)
-    {
-      days -= daysInYear;
-      year++;
-    }
-    else
-    {
-      break;
-    }
-  }
-
-  static const uint8_t monthDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-  bool leap = ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0));
-  int month = 0;
-  while (month < 12)
-  {
-    uint8_t dim = monthDays[month];
-    if (month == 1 && leap)
-    {
-      dim = 29;
-    }
-    if (days >= dim)
-    {
-      days -= dim;
-      month++;
-    }
-    else
-    {
-      break;
-    }
-  }
-  int day = (int)days + 1;
-
-  snprintf(out, outLen, "%04ld-%02d-%02dT%02d:%02d:%02d+00:00", year, month + 1, day, hours, minutes, seconds);
-}
-
 // Record the boot moment (in Unix epoch seconds) the first time a valid NTP
 // time is available. The boot instant is back-calculated by subtracting the
 // true uptime from the current epoch. Uptime accounts for millis() rollovers
@@ -412,12 +359,9 @@ void captureBootEpochTime()
     return; // Already captured.
   }
   unsigned long epoch = timeClient.getEpochTime();
-  if (epoch >= 1000000000UL) // Sanity check: clock has synced (after 2001).
+  if (isClockSynced(epoch))
   {
-    // Each rollover spans 2^32 ms; 2^32 / 1000 = 4294967.296 s. The dropped
-    // 0.296 s/rollover is negligible for a "Last Boot" diagnostic.
-    unsigned long uptimeSeconds = millisRolloverCount * 4294967UL + (millis() / 1000UL);
-    bootEpochTime = epoch - uptimeSeconds;
+    bootEpochTime = epoch - uptimeSeconds(millisRolloverCount, millis());
   }
 }
 
@@ -1039,46 +983,6 @@ void mqttPublishStatusData(bool ignorePublishInterval)
   }
 }
 
-typedef enum
-{
-  cmdNone = 0,
-  cmdOpen = 1,
-  cmdClose = 2,
-} valveCommand;
-
-// Classify a (trimmed) valve command payload. Accepts the HA valve payloads
-// (OPEN/CLOSE) plus legacy ON/OFF/1/0, case-insensitively.
-valveCommand parseValveCommand(const char *msg)
-{
-  if (strcasecmp(msg, "OPEN") == 0 || strcasecmp(msg, "ON") == 0 || strcmp(msg, "1") == 0)
-    return cmdOpen;
-  if (strcasecmp(msg, "CLOSE") == 0 || strcasecmp(msg, "CLOSED") == 0 || strcasecmp(msg, "OFF") == 0 || strcmp(msg, "0") == 0)
-    return cmdClose;
-  return cmdNone;
-}
-
-// Strictly parse a watchdog duration of 0-120 minutes. String::toInt() would
-// turn an empty payload (e.g. a cleared retained message) or stray text into
-// 0, silently disabling the valve-timeout failsafe; only plain digits are
-// accepted here.
-bool parseWatchdogMinutes(const char *msg, int &minutes)
-{
-  size_t len = strlen(msg);
-  if (len == 0 || len > 3)
-    return false;
-  int value = 0;
-  for (size_t i = 0; i < len; i++)
-  {
-    if (!isdigit((unsigned char)msg[i]))
-      return false;
-    value = value * 10 + (msg[i] - '0');
-  }
-  if (value > 120)
-    return false;
-  minutes = value;
-  return true;
-}
-
 // MQTT payload
 void mqttcallback(char *topic, byte *payload, unsigned int length)
 {
@@ -1113,16 +1017,10 @@ void mqttcallback(char *topic, byte *payload, unsigned int length)
     return;
   }
 
-  // Trim surrounding whitespace in place.
-  char *msg = message_buff;
-  while (*msg != '\0' && isspace((unsigned char)*msg))
-    msg++;
-  char *msgEnd = msg + strlen(msg);
-  while (msgEnd > msg && isspace((unsigned char)msgEnd[-1]))
-    *--msgEnd = '\0';
+  char *msg = trimWhitespace(message_buff);
 
   // Process valve commands (OPEN/CLOSE format per HA valve standard)
-  const valveCommand cmd = parseValveCommand(msg);
+  const ValveCommand cmd = parseValveCommand(msg);
   if (strcmp(topic, subscribeCommandTopic1) == 0)
   {
     if (cmd == cmdOpen)
