@@ -503,229 +503,160 @@ void addDeviceAndOrigin(JsonDocument &doc)
   origin["url"] = "https://github.com/genestealer/Controllino-Irrigation";
 }
 
+// Set unique_id to "<clientName>_<suffix>". The buffer is copied into the doc.
+void setUniqueId(JsonDocument &cfg, const char *suffix)
+{
+  char uniqueId[64];
+  snprintf(uniqueId, sizeof(uniqueId), "%s_%s", clientName, suffix);
+  cfg["unique_id"] = uniqueId;
+}
+
+// Availability follows the LWT topic, so HA marks entities unavailable when offline.
+void addAvailability(JsonDocument &cfg)
+{
+  cfg["avty_t"] = publishLastWillTopic;
+  cfg["pl_avail"] = payloadOnline;
+  cfg["pl_not_avail"] = payloadOffline;
+}
+
+// Add device/origin metadata and publish a retained discovery config to
+// <prefix>/<component>/<clientName>/<objectId>/config.
+void publishDiscoveryConfig(JsonDocument &cfg, const char *component, const char *objectId)
+{
+  addDeviceAndOrigin(cfg);
+  char topic[96];
+  snprintf(topic, sizeof(topic), "%s/%s/%s/%s/config", haDiscoveryPrefix, component, clientName, objectId);
+  if (publishRetainedJson(topic, cfg))
+    Serial.print(F("  Published discovery to ["));
+  else
+    Serial.print(F("  Failed to publish discovery to ["));
+  Serial.print(topic);
+  Serial.println(F("]"));
+}
+
+// The per-entity publishers below are noinline so only one discovery JSON
+// document is on the stack at a time.
+
+// Valve entity (index 0-based), object id "valveN".
+__attribute__((noinline)) void publishValveDiscovery(uint8_t index)
+{
+  const Valve &valve = valves[index];
+  char objectId[16];
+  snprintf(objectId, sizeof(objectId), "valve%u", index + 1);
+
+  StaticJsonDocument<384> cfg;
+  cfg["name"] = valve.name;
+  setUniqueId(cfg, objectId);
+  cfg["device_class"] = "water";
+  cfg["cmd_t"] = valve.commandTopic;
+  cfg["stat_t"] = valve.stateTopic;
+  cfg["pl_open"] = commandOpen;
+  cfg["pl_cls"] = commandClose;
+  cfg["stat_open"] = payloadOpen;
+  cfg["stat_clsd"] = payloadClosed;
+  cfg["reports_position"] = false;
+  addAvailability(cfg);
+  cfg["optimistic"] = false;
+  publishDiscoveryConfig(cfg, "valve", objectId);
+}
+
+// The same valve exposed as a switch entity, for automations that
+// specifically require a switch domain entity.
+__attribute__((noinline)) void publishValveSwitchDiscovery(uint8_t index)
+{
+  const Valve &valve = valves[index];
+  char objectId[16];
+  snprintf(objectId, sizeof(objectId), "valve%u_switch", index + 1);
+  char name[48];
+  snprintf(name, sizeof(name), "%s Switch", valve.name);
+
+  StaticJsonDocument<384> cfg;
+  cfg["name"] = name;
+  setUniqueId(cfg, objectId);
+  cfg["cmd_t"] = valve.commandTopic;
+  cfg["stat_t"] = valve.stateTopic;
+  cfg["pl_on"] = commandOpen;
+  cfg["pl_off"] = commandClose;
+  cfg["stat_on"] = payloadOpen;
+  cfg["stat_off"] = payloadClosed;
+  cfg["icon"] = "mdi:water";
+  addAvailability(cfg);
+  publishDiscoveryConfig(cfg, "switch", objectId);
+}
+
+// Watchdog duration number entity (minutes, 0 = disabled).
+__attribute__((noinline)) void publishWatchdogDiscovery()
+{
+  StaticJsonDocument<512> cfg;
+  cfg["name"] = "Watchdog Duration";
+  setUniqueId(cfg, "watchdog_duration");
+  cfg["cmd_t"] = watchdogCommandTopic;
+  cfg["stat_t"] = watchdogStateTopic;
+  cfg["unit_of_meas"] = "min";
+  cfg["min"] = 0;
+  cfg["max"] = kWatchdogMaxMinutes;
+  cfg["step"] = 1;
+  cfg["mode"] = "slider";
+  cfg["icon"] = "mdi:timer-sand";
+  addAvailability(cfg);
+  cfg["entity_category"] = "config";
+  publishDiscoveryConfig(cfg, "number", "watchdog");
+}
+
+// Online/connected binary sensor driven by the LWT topic.
+__attribute__((noinline)) void publishOnlineSensorDiscovery()
+{
+  StaticJsonDocument<512> cfg;
+  cfg["name"] = "Online";
+  setUniqueId(cfg, "online");
+  cfg["stat_t"] = publishLastWillTopic;
+  cfg["pl_on"] = payloadOnline;
+  cfg["pl_off"] = payloadOffline;
+  cfg["dev_cla"] = "connectivity";
+  cfg["entity_category"] = "diagnostic";
+  addAvailability(cfg);
+  publishDiscoveryConfig(cfg, "binary_sensor", "online");
+}
+
+// Diagnostic sensor that extracts one field from the node health JSON.
+// deviceClass may be nullptr.
+__attribute__((noinline)) void publishHealthSensorDiscovery(const char *name, const char *objectId,
+                                                            const char *valueTemplate, const char *icon,
+                                                            const char *deviceClass)
+{
+  StaticJsonDocument<512> cfg;
+  cfg["name"] = name;
+  setUniqueId(cfg, objectId);
+  cfg["stat_t"] = publishNodeHealthJsonTopic;
+  cfg["val_tpl"] = valueTemplate;
+  if (deviceClass != nullptr)
+    cfg["dev_cla"] = deviceClass;
+  cfg["icon"] = icon;
+  cfg["entity_category"] = "diagnostic";
+  addAvailability(cfg);
+  publishDiscoveryConfig(cfg, "sensor", objectId);
+}
+
 // Publish Home Assistant MQTT Discovery configs (retained)
 void publishHADiscovery()
 {
   Serial.println(F("Publishing Home Assistant MQTT Discovery configs..."));
 
-  // Use clientName as the node_id in discovery topics and unique ids.
-  const char *nodeId = clientName;
-  // Reused stack buffers avoid repeated String heap allocations.
-  char topic[96];
-  char uniqueId[64];
-  char name[48];
-
-  // Build and publish valve configs for 4 irrigation valves
-  for (uint8_t i = 1; i <= 4; i++)
+  for (uint8_t i = 0; i < valveCount; i++)
   {
-    const Valve &valve = valves[i - 1];
-    const char *cmdTopic = valve.commandTopic;
-    const char *stTopic = valve.stateTopic;
-    const char *vName = valve.name;
-    {
-      // Keep valve buffers scoped to this block to reduce peak stack usage.
-      StaticJsonDocument<384> cfg;
-      cfg["name"] = vName;
-      snprintf(uniqueId, sizeof(uniqueId), "%s_valve%u", nodeId, i);
-      cfg["unique_id"] = uniqueId;
-      // Device class for water valves
-      cfg["device_class"] = "water";
-      // Topics
-      cfg["cmd_t"] = cmdTopic;
-      cfg["stat_t"] = stTopic;
-      // Valve command payloads (OPEN/CLOSE are HA defaults)
-      cfg["pl_open"] = commandOpen;
-      cfg["pl_cls"] = commandClose;
-      // State payloads (open/closed are HA defaults)
-      cfg["stat_open"] = payloadOpen;
-      cfg["stat_clsd"] = payloadClosed;
-      // Valve does not report position
-      cfg["reports_position"] = false;
-      // Availability
-      cfg["avty_t"] = publishLastWillTopic;
-      cfg["pl_avail"] = payloadOnline;
-      cfg["pl_not_avail"] = payloadOffline;
-      // Optimistic mode (state updates immediately without waiting for feedback)
-      cfg["optimistic"] = false;
-
-      addDeviceAndOrigin(cfg);
-
-      snprintf(topic, sizeof(topic), "%s/valve/%s/valve%u/config", haDiscoveryPrefix, nodeId, i);
-      if (!publishRetainedJson(topic, cfg))
-      {
-        Serial.print(F("  Failed to publish discovery to ["));
-        Serial.print(topic);
-        Serial.println(F("]"));
-      }
-      else
-      {
-        Serial.print(F("  Published discovery for valve "));
-        Serial.println(i);
-      }
-    }
-
-    // Also expose each valve as a switch entity for automations that
-    // specifically require a switch domain entity.
-    {
-      StaticJsonDocument<384> swCfg;
-      snprintf(name, sizeof(name), "%s Switch", vName);
-      swCfg["name"] = name;
-      snprintf(uniqueId, sizeof(uniqueId), "%s_valve%u_switch", nodeId, i);
-      swCfg["unique_id"] = uniqueId;
-      swCfg["cmd_t"] = cmdTopic;
-      swCfg["stat_t"] = stTopic;
-      swCfg["pl_on"] = commandOpen;
-      swCfg["pl_off"] = commandClose;
-      swCfg["stat_on"] = payloadOpen;
-      swCfg["stat_off"] = payloadClosed;
-      swCfg["icon"] = "mdi:water";
-      swCfg["avty_t"] = publishLastWillTopic;
-      swCfg["pl_avail"] = payloadOnline;
-      swCfg["pl_not_avail"] = payloadOffline;
-
-      addDeviceAndOrigin(swCfg);
-
-      snprintf(topic, sizeof(topic), "%s/switch/%s/valve%u_switch/config", haDiscoveryPrefix, nodeId, i);
-      if (!publishRetainedJson(topic, swCfg))
-      {
-        Serial.print(F("  Failed to publish discovery to ["));
-        Serial.print(topic);
-        Serial.println(F("]"));
-      }
-      else
-      {
-        Serial.print(F("  Published discovery for switch "));
-        Serial.println(i);
-      }
-    }
+    publishValveDiscovery(i);
+    publishValveSwitchDiscovery(i);
   }
-
-  // Publish watchdog duration number entity for Home Assistant
-  {
-    StaticJsonDocument<512> cfg;
-    cfg["name"] = "Watchdog Duration";
-    snprintf(uniqueId, sizeof(uniqueId), "%s_watchdog_duration", nodeId);
-    cfg["unique_id"] = uniqueId;
-    cfg["cmd_t"] = watchdogCommandTopic;
-    cfg["stat_t"] = watchdogStateTopic;
-    cfg["unit_of_meas"] = "min";
-    cfg["min"] = 0;
-    cfg["max"] = kWatchdogMaxMinutes;
-    cfg["step"] = 1;
-    cfg["mode"] = "slider";
-    cfg["icon"] = "mdi:timer-sand";
-    cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = payloadOnline;
-    cfg["pl_not_avail"] = payloadOffline;
-    cfg["entity_category"] = "config";
-
-    addDeviceAndOrigin(cfg);
-
-    snprintf(topic, sizeof(topic), "%s/number/%s/watchdog/config", haDiscoveryPrefix, nodeId);
-    if (!publishRetainedJson(topic, cfg))
-      Serial.println(F("  Failed to publish watchdog discovery"));
-    else
-      Serial.println(F("  Published discovery for watchdog duration"));
-  }
-
-  // Online/connected status from LWT topic
-  {
-    StaticJsonDocument<512> cfg;
-    cfg["name"] = "Online";
-    snprintf(uniqueId, sizeof(uniqueId), "%s_online", nodeId);
-    cfg["unique_id"] = uniqueId;
-    cfg["stat_t"] = publishLastWillTopic;
-    cfg["pl_on"] = payloadOnline;
-    cfg["pl_off"] = payloadOffline;
-    cfg["dev_cla"] = "connectivity";
-    cfg["entity_category"] = "diagnostic";
-    cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = payloadOnline;
-    cfg["pl_not_avail"] = payloadOffline;
-
-    addDeviceAndOrigin(cfg);
-
-    snprintf(topic, sizeof(topic), "%s/binary_sensor/%s/online/config", haDiscoveryPrefix, nodeId);
-    if (!publishRetainedJson(topic, cfg))
-      Serial.println(F("  Failed to publish online sensor discovery"));
-    else
-      Serial.println(F("  Published discovery for online sensor"));
-  }
-
-  // IP address extracted from node health JSON
-  {
-    StaticJsonDocument<512> cfg;
-    cfg["name"] = "IP";
-    snprintf(uniqueId, sizeof(uniqueId), "%s_ip", nodeId);
-    cfg["unique_id"] = uniqueId;
-    cfg["stat_t"] = publishNodeHealthJsonTopic;
-    cfg["val_tpl"] = "{{ value_json.IP }}";
-    cfg["icon"] = "mdi:ip-network";
-    cfg["entity_category"] = "diagnostic";
-    cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = payloadOnline;
-    cfg["pl_not_avail"] = payloadOffline;
-
-    addDeviceAndOrigin(cfg);
-
-    snprintf(topic, sizeof(topic), "%s/sensor/%s/ip/config", haDiscoveryPrefix, nodeId);
-    if (!publishRetainedJson(topic, cfg))
-      Serial.println(F("  Failed to publish IP sensor discovery"));
-    else
-      Serial.println(F("  Published discovery for IP sensor"));
-  }
-
-  // MAC address extracted from node health JSON
-  {
-    StaticJsonDocument<512> cfg;
-    cfg["name"] = "MAC";
-    snprintf(uniqueId, sizeof(uniqueId), "%s_mac", nodeId);
-    cfg["unique_id"] = uniqueId;
-    cfg["stat_t"] = publishNodeHealthJsonTopic;
-    cfg["val_tpl"] = "{{ value_json.MAC }}";
-    cfg["icon"] = "mdi:lan-connect";
-    cfg["entity_category"] = "diagnostic";
-    cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = payloadOnline;
-    cfg["pl_not_avail"] = payloadOffline;
-
-    addDeviceAndOrigin(cfg);
-
-    snprintf(topic, sizeof(topic), "%s/sensor/%s/mac/config", haDiscoveryPrefix, nodeId);
-    if (!publishRetainedJson(topic, cfg))
-      Serial.println(F("  Failed to publish MAC sensor discovery"));
-    else
-      Serial.println(F("  Published discovery for MAC sensor"));
-  }
-
-  // Last boot timestamp (uptime) extracted from node health JSON. Reported as a
-  // timestamp device class so Home Assistant shows how long the node has been
-  // running. The value only appears once NTP has synced (see publishNodeHealth).
-  {
-    StaticJsonDocument<512> cfg;
-    cfg["name"] = "Last Boot";
-    snprintf(uniqueId, sizeof(uniqueId), "%s_last_boot", nodeId);
-    cfg["unique_id"] = uniqueId;
-    cfg["stat_t"] = publishNodeHealthJsonTopic;
-    // Render "None" until LastBoot is present (before the first NTP sync) so
-    // Home Assistant keeps the timestamp entity in an unknown state instead of
-    // logging invalid-datetime parse errors for an empty value.
-    cfg["val_tpl"] = "{{ value_json.LastBoot if value_json.LastBoot is defined else 'None' }}";
-    cfg["dev_cla"] = "timestamp";
-    cfg["icon"] = "mdi:clock-start";
-    cfg["entity_category"] = "diagnostic";
-    cfg["avty_t"] = publishLastWillTopic;
-    cfg["pl_avail"] = payloadOnline;
-    cfg["pl_not_avail"] = payloadOffline;
-
-    addDeviceAndOrigin(cfg);
-
-    snprintf(topic, sizeof(topic), "%s/sensor/%s/last_boot/config", haDiscoveryPrefix, nodeId);
-    if (!publishRetainedJson(topic, cfg))
-      Serial.println(F("  Failed to publish Last Boot sensor discovery"));
-    else
-      Serial.println(F("  Published discovery for Last Boot sensor"));
-  }
+  publishWatchdogDiscovery();
+  publishOnlineSensorDiscovery();
+  publishHealthSensorDiscovery("IP", "ip", "{{ value_json.IP }}", "mdi:ip-network", nullptr);
+  publishHealthSensorDiscovery("MAC", "mac", "{{ value_json.MAC }}", "mdi:lan-connect", nullptr);
+  // Last boot timestamp, shown by HA as uptime. LastBoot only appears once NTP
+  // has synced (see publishNodeHealth); until then the template renders "None"
+  // so HA keeps the entity unknown instead of logging invalid-datetime errors.
+  publishHealthSensorDiscovery("Last Boot", "last_boot",
+                               "{{ value_json.LastBoot if value_json.LastBoot is defined else 'None' }}",
+                               "mdi:clock-start", "timestamp");
 }
 
 // Subscribe to MQTT topics
