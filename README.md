@@ -97,7 +97,12 @@ pio run -e front_garden -t upload
 
 # Monitor serial output (115200 baud)
 pio device monitor
+
+# Run the host-side unit tests (needs a host C++ compiler such as gcc/MinGW)
+pio test -e native
 ```
+
+The hardware-independent logic (time formatting, MQTT command and watchdog parsing) lives in `lib/IrrigationLogic` so it can be unit tested on a PC; the tests are in `test/test_logic`.
 
 ---
 
@@ -122,7 +127,7 @@ A hardware (AVR) watchdog also resets the controller if the firmware stalls for 
 
 The project includes GitHub Actions workflows for:
 
-- **Build Pipeline** – Builds firmware for both environments (`front_garden`, `back_garden`) on every push/PR
+- **Build Pipeline** – Builds firmware for both environments (`front_garden`, `back_garden`) and runs the native unit tests on every push/PR
 - **Release Pipeline** – Builds and attaches firmware binaries to GitHub releases
 - **Dependency Check** – Weekly scan for outdated library versions
 
@@ -166,7 +171,8 @@ The `platformio.ini` follows PlatformIO best practices:
 - Global `[platformio]` section for project-level settings
 - `[common]` section for shared flags and dependencies (DRY principle)
 - Version-pinned library dependencies for reproducible builds
-- Two named environments: `front_garden` and `back_garden`
+- Two named firmware environments: `front_garden` and `back_garden`
+- A `native` environment for host-side Unity unit tests (`pio test -e native`)
 - Compiler warnings enabled (`-Wall -Wextra`)
 
 ---
