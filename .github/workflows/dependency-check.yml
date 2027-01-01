@@ -35,7 +35,7 @@ jobs:
       - name: Check for library updates
         run: |
           echo "Checking for library updates..."
-          pio pkg outdated -e controllino_maxi || true
+          pio pkg outdated -e back_garden || true
 
       - name: List installed libraries
-        run: pio pkg list -e controllino_maxi
+        run: pio pkg list -e back_garden
